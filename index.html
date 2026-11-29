@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>剪辑描述 JSON 编辑器 · v0.6</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-512.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#0d1117">
+<script src="tailwind.js"></script>
+<script>
+tailwind.config = {
+  theme: { extend: {
+    colors: { accent: 'rgb(var(--c-accent) / <alpha-value>)', ink: 'rgb(var(--c-ink) / <alpha-value>)', panel: 'rgb(var(--c-panel) / <alpha-value>)', card: 'rgb(var(--c-card) / <alpha-value>)', line: 'rgb(var(--c-line) / <alpha-value>)' },
+    fontFamily: { mono: ['ui-monospace','SFMono-Regular','Menlo','Consolas','monospace'] }
+  } }
+};
+</script>
+<script src="Sortable.min.js"></script>
+<style>
+  :root{ --c-ink:13 17 23; --c-panel:21 27 36; --c-card:27 35 47; --c-line:43 54 70; --c-accent:147 168 196; }
+  html.light{ --c-ink:241 245 249; --c-panel:255 255 255; --c-card:248 250 252; --c-line:203 213 225; --c-accent:71 99 138; }
+  html,body{ background:rgb(var(--c-ink)); }
+  ::-webkit-scrollbar{ width:10px; height:10px; }
+  ::-webkit-scrollbar-thumb{ background:rgb(var(--c-line)); border-radius:6px; border:2px solid rgb(var(--c-ink)); }
+  ::-webkit-scrollbar-track{ background:transparent; }
+  .sortable-ghost{ opacity:.35; }
+  .sortable-chosen{ box-shadow:0 10px 28px rgba(0,0,0,.55); }
+  .sortable-drag{ cursor:grabbing; }
+  select, input[type="text"], input[type="number"]{ outline:none; }
+  select:focus, input:focus{ border-color:rgb(var(--c-accent)) !important; }
+  /* 浅色主题下的文字色修正（深色为默认，类名按深色写的） */
+  html.light body{ color:#1e293b; }
+  html.light .text-slate-100, html.light .text-slate-200{ color:#1e293b !important; }
+  html.light .text-slate-400{ color:#475569 !important; }
+  html.light .text-slate-500{ color:#64748b !important; }
+  html.light .text-slate-600{ color:#94a3b8 !important; }
+  html.light .text-slate-900{ color:#f8fafc !important; } /*  accent 底上的文字，深色底配白字 */
+  html.light .text-amber-300\/90{ color:#b45309 !important; }
+</style>
+<script>
+  /* 主题尽早应用，避免打开时闪一下 */
+  try { if (localStorage.getItem('clip-json-editor-theme') === 'light') document.documentElement.classList.add('light'); } catch (e) {}
+</script>
+</head>
+<body class="text-slate-200 min-h-screen flex flex-col">
+
+<!-- ===== 顶栏 ===== -->
+<header class="sticky top-0 z-20 bg-ink/95 backdrop-blur border-b border-line px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-3">
+  <div class="flex items-baseline gap-3">
+    <h1 class="text-lg font-semibold tracking-wide">剪辑描述 JSON 编辑器</h1>
+    <span class="text-xs text-accent font-mono">v0.6 · 三层结构</span>
+  </div>
+
+  <div class="flex items-center gap-2 text-sm">
+    <span class="text-slate-400">画布</span>
+    <div class="flex rounded-lg overflow-hidden border border-line" id="orientSwitch">
+      <button data-orient="landscape" class="px-3 py-1.5">横屏 1920×1080</button>
+      <button data-orient="portrait" class="px-3 py-1.5">竖屏 1080×1920</button>
+    </div>
+  </div>
+
+  <label class="flex items-center gap-2 text-sm text-slate-400">默认保持
+    <input id="optHold" type="number" min="0" step="0.5" class="w-16 bg-card border border-line rounded-lg px-2 py-1.5 text-slate-100">
+    <span>秒</span>
+  </label>
+  <label class="flex items-center gap-2 text-sm text-slate-400">尾部余量
+    <input id="optTail" type="number" min="0" step="0.5" class="w-16 bg-card border border-line rounded-lg px-2 py-1.5 text-slate-100">
+    <span>秒</span>
+  </label>
+
+  <div class="ml-auto flex items-center gap-2">
+    <button id="btnCopy" class="px-3 py-1.5 rounded-lg border border-line bg-card hover:border-accent text-sm">复制 JSON</button>
+    <button id="btnDownload" class="px-4 py-1.5 rounded-lg bg-accent text-slate-900 font-medium hover:brightness-110 text-sm">导出 描述.json</button>
+    <button id="btnExportState" class="px-3 py-1.5 rounded-lg border border-line bg-card hover:border-accent text-sm" title="把当前编排存成文件，可跨设备、跨站点迁移">导出存档</button>
+    <button id="btnImportState" class="px-3 py-1.5 rounded-lg border border-line bg-card hover:border-accent text-sm" title="读入之前导出的存档，覆盖当前编排">导入存档</button>
+    <input type="file" id="fileImportState" accept=".json,application/json" class="hidden">
+    <button id="btnTheme" class="px-3 py-1.5 rounded-lg border border-line bg-card hover:border-accent text-sm">浅色</button>
+    <button id="btnReset" class="px-3 py-1.5 rounded-lg border border-line text-slate-400 hover:text-red-300 hover:border-red-400/50 text-sm">清空</button>
+  </div>
+</header>
+
+<!-- ===== 主区域：三栏 ===== -->
+<main class="flex-1 grid grid-cols-[300px_minmax(0,1fr)_400px] gap-4 p-4 items-start max-w-[1800px] w-full mx-auto">
+
+  <!-- 左：素材池 -->
+  <section class="bg-panel border border-line rounded-2xl p-3 sticky top-[72px] max-h-[calc(100vh-96px)] flex flex-col">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-medium">素材池</h2>
+      <span class="text-xs text-slate-500">原名拖进来，名字编辑器来写</span>
+    </div>
+    <div id="dropZone" class="border border-dashed border-line rounded-xl px-3 py-5 text-center text-sm text-slate-400 cursor-pointer hover:border-accent hover:text-accent transition-colors">
+      把截图 / 视频拖到这里<br><span class="text-xs text-slate-500">或点击选择文件（可多选）</span>
+      <input id="fileInput" type="file" accept="image/*,video/*" multiple class="hidden">
+    </div>
+    <div id="poolList" class="mt-3 space-y-2 overflow-y-auto pr-1"></div>
+    <p class="text-xs text-slate-500 mt-3 leading-relaxed">用法：把素材从这里拖进中间某个背景的弹出物列表；背景图在每个背景块里用下拉选。弹出物想删：点卡上的「删除」，或把它拖回这里。素材池右上角 ✕ 是连素材一起移除。同名文件不能重复添加（文件夹里也放不下两份同名）。</p>
+  </section>
+
+  <!-- 中：编排区 -->
+  <section id="stageArea" class="space-y-4 min-w-0"></section>
+
+  <!-- 右：JSON 预览 -->
+  <section class="bg-panel border border-line rounded-2xl p-3 sticky top-[72px] max-h-[calc(100vh-96px)] flex flex-col">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-medium">描述.json</h2>
+      <span class="text-xs text-slate-500">实时生成</span>
+    </div>
+    <div id="warnBox" class="space-y-1 mb-2"></div>
+    <pre id="jsonPre" class="font-mono text-[12px] leading-relaxed bg-ink border border-line rounded-xl p-3 overflow-auto flex-1 whitespace-pre-wrap break-all"></pre>
+  </section>
+</main>
+
+<footer class="px-4 pb-4 text-center text-xs text-slate-600">文件名是默认，JSON 只写覆盖项 · 导出后把 描述.json 放进素材文件夹，本地 agent 会先按 rename 对照表改名再渲染</footer>
+
+<script id="core-logic">
+/* ===== 核心逻辑：纯函数，不碰 DOM，可独立测试 ===== */
+const TYPE_WIDTH = { chat: 45, icon: 12, pic: 45, big: 70, video: 70 };
+const TYPE_LIST = [
+  { v: 'chat',  t: 'chat 聊天 45%' },
+  { v: 'icon',  t: 'icon 图标 12%' },
+  { v: 'pic',   t: 'pic 图片 45%' },
+  { v: 'big',   t: 'big 大图 70%' },
+  { v: 'video', t: 'video 视频 70%' }
+];
+const EFFECT_LIST = ['撕碎','打字机','抖动','闪白','旋转入场','放大冲击','模糊渐清','故障风','飞入','滑入','淡入'];
+const POSITION_LIST = ['', '居中', '左', '右', '左上', '右上', '左下', '右下', '叠放'];
+
+function guessType(mat) {
+  if (!mat) return 'pic';
+  if (mat.kind === 'video') return 'video';
+  const w = mat.w || 0, h = mat.h || 0;
+  if (w && h) {
+    if (w <= 600 && h <= 600 && Math.abs(w - h) / Math.max(w, h) < 0.3) return 'icon';
+    if (h > w * 1.15) return 'chat';
+  }
+  return 'pic';
+}
+function groupLetter(i) { return String.fromCharCode(97 + i); }
+function numOrNull(v) { if (v === '' || v === null || v === undefined) return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
+
+/* 由 state 计算：规范名、rename 对照表、描述.json、警告、已用素材
+   state = {
+     project: { orientation, defaultHoldSeconds, tailSlackSeconds },
+     materials: { id: {id,name,ext,kind,duration,w,h} },
+     items:     { id: {id,matId,type,relation,position,widthPct,holdSeconds,loop,effects,note,bgBlur} },  // bgBlur: ''=跟随 'on'=模糊 'off'=清晰
+     segments:  [ {id, note, backgrounds:[ {id,bgMatId,note,items:[itemId]} ]} ]
+   } */
+function computeLayout(state) {
+  const rename = {};
+  const segments = {};
+  const warnings = [];
+  const usedMats = new Set();
+  const names = { items: {}, bgs: {} };
+  const blurState = {}; /* itemId -> 该弹出物出场后背景的实际模糊状态（沿顺序推导，每个背景内独立流动） */
+
+  state.segments.forEach((seg, si) => {
+    const sNo = si + 1;
+    const segOut = {};
+    if (seg.note && seg.note.trim()) segOut.note = seg.note.trim();
+    const bgsOut = {};
+    if (!seg.backgrounds.length) warnings.push('第 ' + sNo + ' 段还没有背景');
+    seg.backgrounds.forEach((bg, bi) => {
+      const bNo = bi + 1;
+      const base = sNo + '-' + bNo;
+      names.bgs[bg.id] = base;
+      const bgOut = {};
+      if (bg.note && bg.note.trim()) bgOut.note = bg.note.trim();
+      const bgMat = bg.bgMatId ? state.materials[bg.bgMatId] : null;
+      if (bgMat) { rename[base + bgMat.ext] = bgMat.name; usedMats.add(bgMat.id); }
+      else warnings.push('背景 ' + base + ' 还没选底图');
+
+      /* 关系分组：with 跟随前一组；组头 relation 决定整组是否清场 */
+      const groups = [];
+      (bg.items || []).forEach(iid => {
+        const it = state.items[iid];
+        if (!it) return;
+        if (it.relation === 'with' && groups.length) groups[groups.length - 1].push(it);
+        else groups.push([it]);
+      });
+      const itemsOut = {};
+      let blurNow = false;
+      groups.forEach((g, gi) => {
+        const n = gi + 1;
+        const clear = g[0].relation === 'or';
+        g.forEach((it, k) => {
+          const mat = state.materials[it.matId];
+          if (!mat) return;
+          const token = String(n) + (clear ? 'r' : '') + (g.length > 1 ? groupLetter(k) : '');
+          const type = it.type || guessType(mat);
+          const key = base + '-' + token + '_' + type;
+          names.items[it.id] = key;
+          rename[key + mat.ext] = mat.name;
+          usedMats.add(mat.id);
+          const o = {};
+          const bs = it.bgBlur || '';
+          if (bs === 'on') blurNow = true; else if (bs === 'off') blurNow = false;
+          blurState[it.id] = blurNow;
+          if (bs === 'on') o.bgBlur = true; else if (bs === 'off') o.bgBlur = false;
+          if (it.position) o.position = it.position;
+          const wp = numOrNull(it.widthPct);   if (wp !== null) o.widthPct = wp;
+          const hs = numOrNull(it.holdSeconds); if (hs !== null) o.holdSeconds = hs;
+          if (type === 'video' && it.loop) o.loop = true;
+          if (it.effects && it.effects.length) o.effects = it.effects.slice();
+          if (it.note && it.note.trim()) o.note = it.note.trim();
+          itemsOut[key] = o;
+        });
+      });
+      if (Object.keys(itemsOut).length) bgOut.items = itemsOut;
+      else if (bgMat) warnings.push('背景 ' + base + ' 还没有弹出物');
+      bgsOut[base] = bgOut;
+    });
+    segOut.backgrounds = bgsOut;
+    segments[String(sNo)] = segOut;
+  });
+
+  const hold = numOrNull(state.project.defaultHoldSeconds);
+  const tail = numOrNull(state.project.tailSlackSeconds);
+  const doc = {
+    version: '0.6',
+    project: {
+      canvas: state.project.orientation === 'portrait' ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 },
+      fps: 30,
+      defaultHoldSeconds: hold === null ? 5 : hold,
+      tailSlackSeconds: tail === null ? 1 : tail
+    },
+    rename: rename,
+    segments: segments
+  };
+  return { doc: doc, rename: rename, warnings: warnings, usedMats: usedMats, names: names, blurState: blurState };
+}
+</script>
+
+<script id="app">
+/* ===== 应用层：状态 / 渲染 / 交互 ===== */
+const LS_KEY = 'clip-json-editor-v05';
+let uidSeq = 0;
+function uid() { uidSeq += 1; return 'u' + Date.now().toString(36) + uidSeq.toString(36); }
+
+function blankItem(matId, mat) {
+  return { id: uid(), matId: matId, type: guessType(mat), relation: 'and', position: '', widthPct: '', holdSeconds: '', loop: false, effects: [], note: '', bgBlur: '' };
+}
+function blankBg() { return { id: uid(), bgMatId: null, note: '', items: [] }; }
+function blankSeg() { return { id: uid(), note: '', backgrounds: [blankBg()] }; }
+function defaultState() {
+  return {
+    project: { orientation: 'landscape', defaultHoldSeconds: 5, tailSlackSeconds: 1 },
+    materials: {}, items: {}, segments: [blankSeg()]
+  };
+}
+let state = defaultState();
+const previews = {}; /* matId -> objectURL（仅运行时，刷新后靠重拖同名文件重新关联） */
+
+function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {} }
+function load() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return;
+    const s = JSON.parse(raw);
+    if (s && s.project && s.materials && s.items && Array.isArray(s.segments)) state = s;
+  } catch (e) {}
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function fmtDur(sec) { if (sec == null || !isFinite(sec)) return ''; return sec.toFixed(1) + 's'; }
+
+let layout = computeLayout(state);
+function refreshLayout() { layout = computeLayout(state); }
+function saveAndRender() { save(); render(); }
+function saveAndJSON() { save(); refreshLayout(); renderJSON(); renderNames(); }
+
+/* ---------- 素材接入 ---------- */
+function extOf(name) { const i = name.lastIndexOf('.'); return i > 0 ? name.slice(i) : ''; }
+function addFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let skipped = [];
+  files.forEach(f => {
+    const ext = extOf(f.name);
+    const low = ext.toLowerCase();
+    const isVideo = f.type.indexOf('video/') === 0 || ['.mp4', '.mov', '.webm', '.mkv'].indexOf(low) >= 0;
+    const isImage = f.type.indexOf('image/') === 0 || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'].indexOf(low) >= 0;
+    if (!isVideo && !isImage) { skipped.push(f.name + '（不是图片/视频）'); return; }
+    const existing = Object.values(state.materials).find(m => m.name === f.name);
+    if (existing && previews[existing.id]) { skipped.push(f.name + '（同名已在池中）'); return; }
+    const url = URL.createObjectURL(f);
+    const mat = existing || { id: uid(), name: f.name, ext: ext, kind: isVideo ? 'video' : 'image', duration: null, w: 0, h: 0 };
+    if (!existing) state.materials[mat.id] = mat;
+    previews[mat.id] = url;
+    if (isVideo) {
+      const v = document.createElement('video');
+      v.preload = 'metadata'; v.muted = true; v.src = url;
+      v.onloadedmetadata = () => { mat.duration = v.duration; mat.w = v.videoWidth; mat.h = v.videoHeight; saveAndRender(); };
+    } else {
+      const im = new Image();
+      im.onload = () => { mat.w = im.naturalWidth; mat.h = im.naturalHeight; save(); renderPool(); };
+      im.src = url;
+    }
+  });
+  if (skipped.length) alert('跳过了这些文件：\n' + skipped.join('\n'));
+  saveAndRender();
+}
+
+/* ---------- 渲染：素材池 ---------- */
+function thumbHTML(mat, cls) {
+  const url = previews[mat.id];
+  if (!url) return '<div class="' + cls + ' bg-ink flex items-center justify-center text-[10px] text-slate-500 rounded">无预览<br>重拖同名文件</div>';
+  if (mat.kind === 'video') return '<video src="' + url + '" class="' + cls + ' object-cover rounded bg-black" muted preload="metadata"></video>';
+  return '<img src="' + url + '" class="' + cls + ' object-cover rounded" alt="">';
+}
+function renderPool() {
+  const box = document.getElementById('poolList');
+  const mats = Object.values(state.materials);
+  if (!mats.length) { box.innerHTML = '<p class="text-xs text-slate-600 px-1 py-2">池子还空着，先拖素材进来。</p>'; return; }
+  box.innerHTML = mats.map(mat => {
+    const used = layout.usedMats.has(mat.id);
+    return '<div class="mat-card flex gap-2 items-center bg-card border border-line rounded-xl p-2 cursor-grab select-none ' + (used ? 'opacity-45' : '') + '" data-mat-id="' + mat.id + '">' +
+      thumbHTML(mat, 'w-14 h-10 shrink-0') +
+      '<div class="min-w-0 flex-1">' +
+        '<div class="text-xs truncate" title="' + esc(mat.name) + '">' + esc(mat.name) + '</div>' +
+        '<div class="flex gap-1 mt-1">' +
+          '<span class="text-[10px] px-1.5 py-0.5 rounded bg-ink border border-line">' + (mat.kind === 'video' ? '视频 ' + fmtDur(mat.duration) : '图片') + '</span>' +
+          (mat.w ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-ink border border-line text-slate-400">' + mat.w + '×' + mat.h + '</span>' : '') +
+          (used ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-accent/20 text-accent">已用</span>' : '') +
+        '</div>' +
+      '</div>' +
+      '<button class="mat-del text-slate-500 hover:text-red-300 px-1" data-del-mat="' + mat.id + '" title="从池中移除">✕</button>' +
+    '</div>';
+  }).join('');
+  if (typeof initSortables === 'function') initSortables();
+}
+
+/* ---------- 渲染：编排区 ---------- */
+function segOptions(selectedId) {
+  const imgs = Object.values(state.materials).filter(m => m.kind === 'image');
+  let h = '<option value="">— 选背景图 —</option>';
+  imgs.forEach(m => { h += '<option value="' + m.id + '"' + (m.id === selectedId ? ' selected' : '') + '>' + esc(m.name) + '</option>'; });
+  return h;
+}
+function itemCardHTML(bg, it) {
+  const mat = state.materials[it.matId];
+  const name = layout.names.items[it.id] || '…';
+  const type = it.type || guessType(mat);
+  const isVideo = type === 'video';
+  const relBtn = (v, t, tip) => '<button data-rel="' + v + '" data-item="' + it.id + '" title="' + tip + '" class="px-2 py-0.5 rounded-md ' + (it.relation === v ? 'bg-accent text-slate-900 font-medium' : 'text-slate-400 hover:text-slate-200') + '">' + t + '</button>';
+  const blurBtn = (v, t) => '<button data-blur="' + v + '" data-item="' + it.id + '" class="px-2 py-0.5 rounded-md ' + ((it.bgBlur || '') === v ? 'bg-accent text-slate-900 font-medium' : 'text-slate-400 hover:text-slate-200') + '">' + t + '</button>';
+  const effBlur = !!(layout.blurState && layout.blurState[it.id]);
+  const chip = e => '<button data-effect="' + e + '" data-item="' + it.id + '" class="px-2 py-0.5 rounded-full border text-[11px] ' + (it.effects.indexOf(e) >= 0 ? 'bg-accent text-slate-900 border-accent font-medium' : 'border-line text-slate-400 hover:border-accent hover:text-accent') + '">' + e + '</button>';
+  return '<div class="item-card bg-card border border-line rounded-xl p-2.5 space-y-2" data-item-id="' + it.id + '">' +
+    '<div class="flex items-center gap-2">' +
+      '<span class="drag-handle cursor-grab text-slate-500 px-1.5 py-1 text-base leading-none" title="按住这里拖动：排序 / 拖到别的背景">⠿</span>' +
+      '<span class="font-mono text-[13px] text-accent bg-ink border border-line rounded px-2 py-0.5">' + esc(name) + '</span>' +
+      '<span class="text-[11px] text-slate-500 truncate">' + esc(mat ? mat.name : '(素材已删除)') + '</span>' +
+      '<span class="ml-auto flex items-center gap-1">' +
+        '<button data-move="-1" data-item="' + it.id + '" data-bg="' + bg.id + '" class="px-1.5 text-slate-400 hover:text-accent" title="上移">↑</button>' +
+        '<button data-move="1" data-item="' + it.id + '" data-bg="' + bg.id + '" class="px-1.5 text-slate-400 hover:text-accent" title="下移">↓</button>' +
+        '<button data-del-item="' + it.id + '" data-bg="' + bg.id + '" class="px-2 py-0.5 rounded-md border border-line text-[11px] text-slate-400 hover:text-red-300 hover:border-red-400/60" title="移除这个弹出物（也可以把它拖回左侧素材池）">删除</button>' +
+      '</span>' +
+    '</div>' +
+    '<div class="flex flex-wrap items-center gap-2 text-xs">' +
+      '<div class="flex rounded-md overflow-hidden border border-line bg-ink p-0.5 gap-0.5">' + relBtn('and', '且', '顺序弹出：这一张落定后，下一张才出现') + relBtn('with', '并', '与上一张同时出现，组成一组（默认并排，间距约 40px）') + relBtn('or', '或', '清场：先清掉台上已有的弹出物，只留这一组') + '</div>' +
+      '<div class="flex items-center gap-1.5"><span class="text-slate-500">背景模糊</span>' +
+        '<div class="flex rounded-md overflow-hidden border border-line bg-ink p-0.5 gap-0.5" title="从这张起，背景进入所选状态，后面的弹出物跟随；想改模糊强度，在下面说明里写">' + blurBtn('', '跟随') + blurBtn('on', '模糊') + blurBtn('off', '清晰') + '</div>' +
+        '<span class="text-[11px] ' + (effBlur ? 'text-accent' : 'text-slate-500') + '">现：' + (effBlur ? '背景已模糊' : '背景清晰') + '</span>' +
+      '</div>' +
+      (isVideo
+        ? '<span class="px-2 py-1 rounded-md bg-ink border border-line font-mono">_video</span>' +
+          '<div class="flex rounded-md overflow-hidden border border-line bg-ink p-0.5 gap-0.5">' +
+            '<button data-loop="0" data-item="' + it.id + '" class="px-2 py-0.5 rounded-md ' + (!it.loop ? 'bg-accent text-slate-900 font-medium' : 'text-slate-400') + '">播一次</button>' +
+            '<button data-loop="1" data-item="' + it.id + '" class="px-2 py-0.5 rounded-md ' + (it.loop ? 'bg-accent text-slate-900 font-medium' : 'text-slate-400') + '">循环</button>' +
+          '</div>'
+        : '<select data-field="type" data-item="' + it.id + '" class="bg-ink border border-line rounded-md px-1.5 py-1 font-mono">' +
+            TYPE_LIST.filter(t => t.v !== 'video').map(t => '<option value="' + t.v + '"' + (t.v === type ? ' selected' : '') + '>_' + t.t + '</option>').join('') +
+          '</select>') +
+      '<select data-field="position" data-item="' + it.id + '" class="bg-ink border border-line rounded-md px-1.5 py-1">' +
+        POSITION_LIST.map(p => '<option value="' + p + '"' + (p === it.position ? ' selected' : '') + '>' + (p === '' ? '位置·默认居中' : p) + '</option>').join('') +
+      '</select>' +
+      '<input data-field="widthPct" data-item="' + it.id + '" type="number" min="1" max="100" placeholder="宽度%·默认' + (TYPE_WIDTH[type] || 45) + '" value="' + esc(it.widthPct) + '" class="w-28 bg-ink border border-line rounded-md px-1.5 py-1">' +
+      '<input data-field="holdSeconds" data-item="' + it.id + '" type="number" min="0" step="0.5" placeholder="' + (isVideo ? '保持秒·默认视频时长' : '保持秒·默认' + (state.project.defaultHoldSeconds || 5)) + '" value="' + esc(it.holdSeconds) + '" class="w-32 bg-ink border border-line rounded-md px-1.5 py-1">' +
+    '</div>' +
+    '<div class="flex flex-wrap gap-1.5">' + EFFECT_LIST.map(chip).join('') + '</div>' +
+    '<input data-field="note" data-item="' + it.id + '" type="text" placeholder="自由说明：手写 JSON 能写的，这里都能写（特殊动效、节奏……）" value="' + esc(it.note) + '" class="w-full bg-ink border border-line rounded-md px-2 py-1.5 text-xs">' +
+  '</div>';
+}
+function renderStage() {
+  const area = document.getElementById('stageArea');
+  if (!state.segments.length) {
+    area.innerHTML = '<div class="bg-panel border border-line rounded-2xl p-8 text-center text-slate-500">还没有段落。<button id="btnAddSeg2" class="ml-2 text-accent underline">加一段</button></div>';
+    const b = document.getElementById('btnAddSeg2'); if (b) b.onclick = () => { state.segments.push(blankSeg()); saveAndRender(); };
+    return;
+  }
+  area.innerHTML = state.segments.map((seg, si) => {
+    const sNo = si + 1;
+    const bgs = seg.backgrounds.map(bg => {
+      const base = layout.names.bgs[bg.id] || (sNo + '-?');
+      const bgMat = bg.bgMatId ? state.materials[bg.bgMatId] : null;
+      return '<div class="border border-line rounded-xl bg-ink/40 p-3 space-y-2">' +
+        '<div class="flex flex-wrap items-center gap-2">' +
+          '<span class="font-mono text-sm text-accent">' + esc(base) + '</span><span class="text-xs text-slate-500">背景</span>' +
+          '<select data-bg-select="' + bg.id + '" class="bg-card border border-line rounded-md px-2 py-1 text-xs max-w-[260px]">' + segOptions(bg.bgMatId) + '</select>' +
+          '<input data-bg-note="' + bg.id + '" type="text" placeholder="背景说明（可选）" value="' + esc(bg.note) + '" class="flex-1 min-w-[140px] bg-card border border-line rounded-md px-2 py-1 text-xs">' +
+          '<button data-del-bg="' + bg.id + '" class="text-slate-500 hover:text-red-300 text-xs px-1">删背景</button>' +
+        '</div>' +
+        (bgMat ? '<div class="rounded-lg overflow-hidden border border-line max-w-[420px]">' + thumbHTML(bgMat, 'w-full h-28') + '</div>' : '') +
+        (bg.items.length
+          ? '<div class="items-list space-y-2" data-bg-list="' + bg.id + '">' + bg.items.map(iid => state.items[iid] ? itemCardHTML(bg, state.items[iid]) : '').join('') + '</div>'
+          : '<div class="items-list border border-dashed border-line rounded-lg min-h-[46px] flex items-center justify-center" data-bg-list="' + bg.id + '"><span class="text-xs text-slate-600 pointer-events-none">从左侧素材池把弹出物拖到这里</span></div>') +
+      '</div>';
+    }).join('');
+    return '<div class="bg-panel border border-line rounded-2xl p-3 space-y-3">' +
+      '<div class="flex flex-wrap items-center gap-2">' +
+        '<span class="text-base font-semibold">第 ' + sNo + ' 段</span>' +
+        '<input data-seg-note="' + seg.id + '" type="text" placeholder="段说明（可选，如：这一段讲技术栈）" value="' + esc(seg.note) + '" class="flex-1 min-w-[180px] bg-card border border-line rounded-lg px-2 py-1.5 text-sm">' +
+        '<button data-add-bg="' + seg.id + '" class="px-2.5 py-1.5 rounded-lg border border-line bg-card hover:border-accent text-xs">＋ 背景</button>' +
+        '<button data-del-seg="' + seg.id + '" class="px-2.5 py-1.5 rounded-lg border border-line text-slate-400 hover:text-red-300 hover:border-red-400/50 text-xs">删段</button>' +
+      '</div>' + bgs +
+    '</div>';
+  }).join('') +
+  '<button id="btnAddSeg" class="w-full py-3 rounded-2xl border border-dashed border-line text-slate-400 hover:border-accent hover:text-accent">＋ 加一段</button>';
+  document.getElementById('btnAddSeg').onclick = () => { state.segments.push(blankSeg()); saveAndRender(); };
+  initSortables();
+}
+function renderNames() { renderStageSoft(); }
+function renderStageSoft() {
+  /* 只更新规范名显示与素材池已用状态，不重建 DOM（避免打断输入） */
+  document.querySelectorAll('.item-card').forEach(card => {
+    const iid = card.getAttribute('data-item-id');
+    const span = card.querySelector('.font-mono');
+    if (span && layout.names.items[iid]) span.textContent = layout.names.items[iid];
+  });
+  renderPool();
+}
+function renderJSON() {
+  document.getElementById('jsonPre').textContent = JSON.stringify(layout.doc, null, 2);
+  const wb = document.getElementById('warnBox');
+  wb.innerHTML = layout.warnings.map(w => '<div class="text-xs text-amber-300/90 bg-amber-400/10 border border-amber-400/30 rounded-lg px-2 py-1.5">⚠ ' + esc(w) + '</div>').join('');
+}
+function render() { refreshLayout(); renderPool(); renderStage(); renderJSON(); syncHeader(); }
+function syncHeader() {
+  document.querySelectorAll('#orientSwitch button').forEach(b => {
+    const on = b.getAttribute('data-orient') === state.project.orientation;
+    b.className = 'px-3 py-1.5 ' + (on ? 'bg-accent text-slate-900 font-medium' : 'text-slate-400');
+  });
+  const h = document.getElementById('optHold'), t = document.getElementById('optTail');
+  if (document.activeElement !== h) h.value = state.project.defaultHoldSeconds;
+  if (document.activeElement !== t) t.value = state.project.tailSlackSeconds;
+}
+</script>
+
+<script id="wiring">
+/* ===== 拖拽（SortableJS） ===== */
+function findBg(bgId) {
+  for (const seg of state.segments) for (const bg of seg.backgrounds) if (bg.id === bgId) return bg;
+  return null;
+}
+function findSegOfBg(bgId) {
+  for (const seg of state.segments) if (seg.backgrounds.some(b => b.id === bgId)) return seg;
+  return null;
+}
+function syncListsFromDOM() {
+  document.querySelectorAll('.items-list').forEach(list => {
+    const bg = findBg(list.getAttribute('data-bg-list'));
+    if (!bg) return;
+    const ids = Array.from(list.querySelectorAll('[data-item-id]')).map(el => el.getAttribute('data-item-id')).filter(Boolean);
+    bg.items = ids;
+  });
+}
+let sortableReg = [];
+function initSortables() {
+  if (typeof Sortable === 'undefined') return;
+  sortableReg.forEach(s => { try { s.destroy(); } catch (e) {} });
+  sortableReg = [];
+  const pool = document.getElementById('poolList');
+  if (pool) sortableReg.push(new Sortable(pool, {
+    group: { name: 'mats', pull: 'clone', put: true },
+    sort: false, draggable: '.mat-card', filter: 'button', animation: 150,
+    onAdd: evt => {
+      /* 弹出物被拖回素材池 = 删除它（源列表的 onEnd 会同步归属并重渲染） */
+      const iid = evt.item.getAttribute('data-item-id');
+      if (iid) { delete state.items[iid]; evt.item.remove(); }
+    },
+    onEnd: () => setTimeout(() => { syncListsFromDOM(); saveAndRender(); }, 0)
+  }));
+  document.querySelectorAll('.items-list').forEach(list => {
+    sortableReg.push(new Sortable(list, {
+      group: 'mats', draggable: '.item-card', handle: '.drag-handle', animation: 150,
+      onAdd: evt => {
+        const matId = evt.item.getAttribute('data-mat-id');
+        if (matId) { /* 来自素材池的克隆 */
+          const mat = state.materials[matId];
+          if (!mat) { evt.item.remove(); return; }
+          const it = blankItem(matId, mat);
+          state.items[it.id] = it;
+          evt.item.setAttribute('data-item-id', it.id);
+          evt.item.removeAttribute('data-mat-id');
+        }
+      },
+      onEnd: () => setTimeout(() => { syncListsFromDOM(); saveAndRender(); }, 0)
+    }));
+  });
+}
+
+/* ===== 事件委托：编排区 ===== */
+const stage = document.getElementById('stageArea');
+stage.addEventListener('click', e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  const iid = t.getAttribute('data-item');
+  if (t.hasAttribute('data-rel') && iid) { state.items[iid].relation = t.getAttribute('data-rel'); saveAndRender(); return; }
+  if (t.hasAttribute('data-loop') && iid) { state.items[iid].loop = t.getAttribute('data-loop') === '1'; saveAndRender(); return; }
+  if (t.hasAttribute('data-blur') && iid) { state.items[iid].bgBlur = t.getAttribute('data-blur'); saveAndRender(); return; }
+  if (t.hasAttribute('data-effect') && iid) {
+    const it = state.items[iid], ef = t.getAttribute('data-effect');
+    const ix = it.effects.indexOf(ef);
+    if (ix >= 0) it.effects.splice(ix, 1); else it.effects.push(ef);
+    saveAndRender(); return;
+  }
+  if (t.hasAttribute('data-move') && iid) {
+    const bg = findBg(t.getAttribute('data-bg')); if (!bg) return;
+    const ix = bg.items.indexOf(iid), jx = ix + Number(t.getAttribute('data-move'));
+    if (jx < 0 || jx >= bg.items.length) return;
+    bg.items.splice(ix, 1); bg.items.splice(jx, 0, iid);
+    saveAndRender(); return;
+  }
+  if (t.hasAttribute('data-del-item')) {
+    const bg = findBg(t.getAttribute('data-bg'));
+    const id = t.getAttribute('data-del-item');
+    if (bg) bg.items = bg.items.filter(x => x !== id);
+    delete state.items[id];
+    saveAndRender(); return;
+  }
+  if (t.hasAttribute('data-add-bg')) {
+    const seg = state.segments.find(s => s.id === t.getAttribute('data-add-bg'));
+    if (seg) { seg.backgrounds.push(blankBg()); saveAndRender(); }
+    return;
+  }
+  if (t.hasAttribute('data-del-bg')) {
+    const seg = findSegOfBg(t.getAttribute('data-del-bg'));
+    if (seg) {
+      const bg = seg.backgrounds.find(b => b.id === t.getAttribute('data-del-bg'));
+      if (bg) bg.items.forEach(id => delete state.items[id]);
+      seg.backgrounds = seg.backgrounds.filter(b => b.id !== t.getAttribute('data-del-bg'));
+      saveAndRender();
+    }
+    return;
+  }
+  if (t.hasAttribute('data-del-seg')) {
+    const seg = state.segments.find(s => s.id === t.getAttribute('data-del-seg'));
+    if (seg) seg.backgrounds.forEach(bg => bg.items.forEach(id => delete state.items[id]));
+    state.segments = state.segments.filter(s => s.id !== t.getAttribute('data-del-seg'));
+    saveAndRender(); return;
+  }
+});
+stage.addEventListener('change', e => {
+  const el = e.target;
+  if (el.hasAttribute('data-bg-select')) {
+    const bg = findBg(el.getAttribute('data-bg-select'));
+    if (bg) { bg.bgMatId = el.value || null; saveAndRender(); }
+    return;
+  }
+  if (el.hasAttribute('data-bg-note')) { const bg = findBg(el.getAttribute('data-bg-note')); if (bg) { bg.note = el.value; saveAndJSON(); } return; }
+  if (el.hasAttribute('data-seg-note')) { const seg = state.segments.find(s => s.id === el.getAttribute('data-seg-note')); if (seg) { seg.note = el.value; saveAndJSON(); } return; }
+  const iid = el.getAttribute('data-item'), field = el.getAttribute('data-field');
+  if (iid && field && state.items[iid]) {
+    state.items[iid][field] = el.value;
+    if (field === 'type') saveAndRender(); else saveAndJSON();
+  }
+});
+
+/* ===== 素材池事件 ===== */
+const dz = document.getElementById('dropZone');
+const fi = document.getElementById('fileInput');
+dz.addEventListener('click', () => fi.click());
+fi.addEventListener('change', () => { addFiles(fi.files); fi.value = ''; });
+['dragover', 'dragenter'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('border-accent', 'text-accent'); }));
+['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('border-accent', 'text-accent'); }));
+dz.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+document.getElementById('poolList').addEventListener('click', e => {
+  const btn = e.target.closest('[data-del-mat]');
+  if (!btn) return;
+  const mid = btn.getAttribute('data-del-mat');
+  delete state.materials[mid];
+  if (previews[mid]) { URL.revokeObjectURL(previews[mid]); delete previews[mid]; }
+  state.segments.forEach(seg => seg.backgrounds.forEach(bg => {
+    if (bg.bgMatId === mid) bg.bgMatId = null;
+    bg.items = bg.items.filter(iid => { const keep = state.items[iid] && state.items[iid].matId !== mid; if (!keep) delete state.items[iid]; return keep; });
+  }));
+  saveAndRender();
+});
+
+/* ===== 顶栏 ===== */
+document.getElementById('orientSwitch').addEventListener('click', e => {
+  const b = e.target.closest('[data-orient]'); if (!b) return;
+  state.project.orientation = b.getAttribute('data-orient');
+  saveAndRender();
+});
+document.getElementById('optHold').addEventListener('change', e => { state.project.defaultHoldSeconds = e.target.value === '' ? 5 : Number(e.target.value); saveAndRender(); });
+document.getElementById('optTail').addEventListener('change', e => { state.project.tailSlackSeconds = e.target.value === '' ? 1 : Number(e.target.value); saveAndRender(); });
+document.getElementById('btnCopy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(JSON.stringify(layout.doc, null, 2)); const b = document.getElementById('btnCopy'); b.textContent = '已复制 ✓'; setTimeout(() => b.textContent = '复制 JSON', 1500); } catch (err) { alert('复制失败，请手动从右侧预览里选。'); }
+});
+document.getElementById('btnDownload').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(layout.doc, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = '描述.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+document.getElementById('btnReset').addEventListener('click', () => {
+  if (!confirm('清空全部素材和编排，重新开始？')) return;
+  Object.values(previews).forEach(u => URL.revokeObjectURL(u));
+  Object.keys(previews).forEach(k => delete previews[k]);
+  state = defaultState();
+  saveAndRender();
+});
+
+/* ===== 存档导出 / 导入（跨设备、跨站点迁移用） ===== */
+document.getElementById('btnExportState').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = '编辑器存档.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+const fileImportState = document.getElementById('fileImportState');
+document.getElementById('btnImportState').addEventListener('click', () => fileImportState.click());
+fileImportState.addEventListener('change', () => {
+  const f = fileImportState.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const s = JSON.parse(rd.result);
+      if (!(s && s.project && s.materials && s.items && Array.isArray(s.segments))) { alert('这不是有效的编辑器存档。'); return; }
+      if (!confirm('导入存档会覆盖当前编排，继续？')) return;
+      state = s; saveAndRender();
+    } catch (e) { alert('存档解析失败。'); }
+    fileImportState.value = '';
+  };
+  rd.readAsText(f);
+});
+
+/* ===== 主题切换 ===== */
+function syncThemeBtn() {
+  const light = document.documentElement.classList.contains('light');
+  document.getElementById('btnTheme').textContent = light ? '深色' : '浅色';
+}
+document.getElementById('btnTheme').addEventListener('click', () => {
+  const light = document.documentElement.classList.toggle('light');
+  try { localStorage.setItem('clip-json-editor-theme', light ? 'light' : 'dark'); } catch (e) {}
+  syncThemeBtn();
+});
+
+/* ===== 启动 ===== */
+load();
+render();
+syncThemeBtn();
+</script>
+</body>
+</html>
